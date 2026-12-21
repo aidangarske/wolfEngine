@@ -33,24 +33,6 @@ extern int wc_RNG_DRBG_Reseed(WC_RNG* rng, const byte* seed, word32 seedSz);
 unsigned char we_seed[WC_SHA256_DIGEST_SIZE] = {0,};
 /* Have added to global seed. */
 int haveSeed = 0;
-#if !defined(WE_SINGLE_THREADED) && defined(WOLFSSL_ATOMIC_OPS)
-/* Tickets for serializing access to supplemental seed state. */
-static wolfSSL_Atomic_Int we_seedLockNext = 0;
-static wolfSSL_Atomic_Int we_seedLockServing = 0;
-
-static void we_rand_lock_seed_state(void)
-{
-    int ticket = wolfSSL_Atomic_Int_FetchAdd(&we_seedLockNext, 1);
-
-    while (wolfSSL_Atomic_Int_FetchAdd(&we_seedLockServing, 0) != ticket) {
-    }
-}
-
-static void we_rand_unlock_seed_state(void)
-{
-    wolfSSL_Atomic_Int_FetchAdd(&we_seedLockServing, 1);
-}
-#endif
 #endif
 
 #ifndef WE_STATIC_WOLFSSL
@@ -205,9 +187,6 @@ static int we_rand_seed(const void *buf, int num)
             ret = 0;
         }
 #else
-    #if !defined(WE_SINGLE_THREADED) && defined(WOLFSSL_ATOMIC_OPS)
-        we_rand_lock_seed_state();
-    #endif
         /* Mix the seed into the global seed. */
         ret = we_rand_mix_seed(we_seed, sizeof(we_seed),
                 (const unsigned char*)buf, num);
@@ -220,9 +199,6 @@ static int we_rand_seed(const void *buf, int num)
             WOLFENGINE_ERROR_MSG(WE_LOG_RNG,
                                  "we_rand_mix_seed failed");
         }
-    #if !defined(WE_SINGLE_THREADED) && defined(WOLFSSL_ATOMIC_OPS)
-        we_rand_unlock_seed_state();
-    #endif
 #endif
     #ifndef WE_SINGLE_THREADED
         wc_UnLockMutex(we_rng_mutex);
@@ -242,14 +218,12 @@ static int we_rand_seed(const void *buf, int num)
 /**
  * Clear the supplemental seed state.
  *
- * RAND cleanup can run after engine teardown frees the RNG mutex.
- * The supplemental seed lock must remain usable after that teardown.
+ * RAND cleanup can run after engine teardown frees the RNG mutex, so the
+ * mutex is only taken while it is still initialized.
  */
 void we_rand_clear_seed(void)
 {
-#if !defined(WE_SINGLE_THREADED) && defined(WOLFSSL_ATOMIC_OPS)
-    we_rand_lock_seed_state();
-#elif !defined(WE_SINGLE_THREADED)
+#ifndef WE_SINGLE_THREADED
     int locked = 0;
     int rc;
 
@@ -268,9 +242,7 @@ void we_rand_clear_seed(void)
     OPENSSL_cleanse(we_seed, sizeof(we_seed));
     haveSeed = 0;
 
-#if !defined(WE_SINGLE_THREADED) && defined(WOLFSSL_ATOMIC_OPS)
-    we_rand_unlock_seed_state();
-#elif !defined(WE_SINGLE_THREADED)
+#ifndef WE_SINGLE_THREADED
     if (locked) {
         wc_UnLockMutex(we_rng_mutex);
     }
@@ -463,9 +435,6 @@ static int we_rand_bytes(unsigned char *buf, int num)
                 ret = 0;
             }
         #ifndef WE_STATIC_WOLFSSL
-        #if !defined(WE_SINGLE_THREADED) && defined(WOLFSSL_ATOMIC_OPS)
-            we_rand_lock_seed_state();
-        #endif
             /* Mix global seed if RAND_add() or RAND_seed() has been called. */
             if (ret == 1 && haveSeed) {
                 ret = we_rand_mix_seed(buf, num, we_seed, sizeof(we_seed));
@@ -474,9 +443,6 @@ static int we_rand_bytes(unsigned char *buf, int num)
                                                      "global seed failed");
                 }
             }
-        #if !defined(WE_SINGLE_THREADED) && defined(WOLFSSL_ATOMIC_OPS)
-            we_rand_unlock_seed_state();
-        #endif
             /* Mix in weak entropy. */
             if (ret == 1) {
                 ret = we_rand_add_weak_entropy(buf, num);
